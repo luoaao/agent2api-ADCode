@@ -2,7 +2,7 @@
   "id": "agent2api-wasm-adcode",
   "name": "ADCode",
   "description": "接入 ADCode（adcode.bluethenics.com，Bluethenics 的免费 AI 编辑器）：Firebase 邮箱密码登录/注册 + 邮箱验证链接 + 免费积分/每日免费 token 模型对话；模型目录、积分窗口用量查询；idToken 自动续期。",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "protocol": 1,
   "license": "MIT",
   "provider_category": "agent",

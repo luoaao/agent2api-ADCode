@@ -21,7 +21,7 @@ pub const SECURE_TOKEN: &str = "https://securetoken.googleapis.com/v1/token";
 /// 不是私密凭据；它只用于标识 Firebase 项目，真正的权限靠用户的 idToken）。
 pub const FIREBASE_API_KEY: &str = "AIzaSyATZzX5Fw2HjR34VxB3UQWTmljprA5uXqE";
 /// 统一 User-Agent，绕开 Cloudflare 无 UA 的 1010 拦截。
-pub const USER_AGENT: &str = "agent2api-adcode/0.1.4";
+pub const USER_AGENT: &str = "agent2api-adcode/0.1.5";
 
 fn base_headers(token: Option<&str>) -> Result<Value> {
     let mut headers = json!({

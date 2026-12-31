@@ -13,7 +13,7 @@
   此时给账号配网关代理即可（登录窗口左侧「网络」里选一个可用代理，账号后续沿用）；`adcode.bluethenics.com` 直连可用。
   0.1.2 起登录提交前会 `probe_firebase()` 预检：不通时 5 秒内提示「在登录窗口左侧「网络」里选代理」
   （不再等 30 秒超时报「上游单请求总期限已到」）；分组 `provider_category: agent`。
-- Cloudflare 会拦无 User-Agent 请求（403 error code 1010），插件统一带 `User-Agent: agent2api-adcode/0.1.2`。
+- Cloudflare 会拦无 User-Agent 请求（403 error code 1010），插件统一带 `User-Agent: agent2api-adcode/0.1.5`。
 
 ## 对话
 
@@ -39,3 +39,7 @@ chunk 的 `model` 改回请求名。
 当日请求/token 读数、美元钱包余额（有余额才显示）。
 
 实测记录见仓库内 `README` 与上游开源实现（`github.com/bluethenics/adcode`，服务端在 `website/main` 分支）。
+
+## 版本更新
+
+- 0.1.5（2026-12-31）：区分上游临时限流（`upstream-rate-limit` / `rate-limit`）与账号周期额度窗口：临时限流走 `rate_limit`（按 `retry-after` 短冷却，默认 60s）并明确提示非账号额度耗尽；美元钱包/积分余额不足保留 HTTP 402 与 `balance` 分类；非 flash-1 模型的 `minimal` 推理档位映射为 `low`（上游不接受 `minimal`）；目录跳过 `enabled:false` 模型。

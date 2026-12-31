@@ -65,8 +65,7 @@ pub fn map_effort(model: &str, level: &str) -> Option<&'static str> {
     }
     match level.as_str() {
         "none" => Some("none"),
-        "minimal" => Some("minimal"),
-        "low" => Some("low"),
+        "minimal" | "low" => Some("low"),
         "medium" => Some("medium"),
         "high" => Some("high"),
         "xhigh" => Some("xhigh"),
@@ -588,8 +587,20 @@ pub fn forward(params: Value) -> Result<()> {
     )?;
     if !(200..300).contains(&response.status) {
         let status = response.status;
+        let retry_after = response
+            .headers
+            .get("retry-after")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                response
+                    .headers_raw
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+                    .map(|(_, v)| v.clone())
+            });
         let bytes = response.bytes(1024 * 1024)?;
-        let mut error = errors::from_bytes(status, &bytes);
+        let mut error = errors::from_bytes_retry(status, retry_after.as_deref(), &bytes);
         error.message = error.message.replace(&token, "[凭据已隐藏]");
         return Err(error);
     }
@@ -710,6 +721,8 @@ mod tests {
         assert_eq!(map_effort("tagflow-code-flash-1", "minimal"), Some("low"));
         assert_eq!(map_effort("tagflow-code-flash-1", "low"), Some("low"));
         assert_eq!(map_effort("tagflow-code-27b", "medium"), Some("medium"));
+        assert_eq!(map_effort("tagflow-code-27b", "minimal"), Some("low"));
+        assert_eq!(map_effort("gpt-6-luna", "minimal"), Some("low"));
         assert_eq!(map_effort("tagflow-code-27b", "xhigh"), Some("xhigh"));
         assert_eq!(map_effort("unknown-model", "high"), None);
         assert_eq!(map_effort("tagflow-code-flash-1", ""), None);

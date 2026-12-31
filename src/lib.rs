@@ -79,7 +79,8 @@ fn metadata() -> Value {
         meta,
         vec![
             class("auth", &[401], &["adcode_token_expired", "adcode_refresh_expired"]),
-            class("quota", &[429, 402], &["adcode_quota_limited"]),
+            class("balance", &[402], &["adcode_balance"]),
+            class("rate_limit", &[429], &["adcode_rate_limited"]),
             class("content", &[], &["adcode_content_blocked"]),
         ],
         vec![],

@@ -6,7 +6,7 @@
 //! - 413 / 400 / 404 → fatal
 //! - 剩余一律 fatal（含 `unavailable`、`model-unavailable`）
 
-use agent2api_wasm_sdk::{json, Error, Value};
+use agent2api_wasm_sdk::{self as sdk, json, Error, Value};
 
 pub fn message(body: &Value) -> String {
     if let Some(error) = body.get("error") {
@@ -83,7 +83,20 @@ fn reset_at_of(body: &Value) -> Option<i64> {
     None
 }
 
+/// `retry-after` 响应头（秒数）换算成毫秒时间戳。
+fn retry_after_ts(retry_after: Option<&str>) -> Option<i64> {
+    let secs = retry_after?.trim().parse::<f64>().ok()?;
+    if !secs.is_finite() || secs <= 0.0 || secs > 86_400.0 {
+        return None;
+    }
+    Some(sdk::now().saturating_add((secs * 1000.0) as i64))
+}
+
 pub fn classify(status: u16, body: &Value) -> Value {
+    classify_with_retry(status, body, None)
+}
+
+fn classify_with_retry(status: u16, body: &Value, retry_after: Option<&str>) -> Value {
     let raw = message(body);
     let code = code_of(body);
     let lower = format!(
@@ -91,9 +104,10 @@ pub fn classify(status: u16, body: &Value) -> Value {
         raw.to_ascii_lowercase(),
         code.clone().unwrap_or_default().to_ascii_lowercase()
     );
-    let base = format!("上游返回 {status}: {raw}");
+    // 网关会再包一层「上游返回 <status>: 」，这里直接用上游原文避免重复前缀。
+    let base = raw.clone();
     let reset = reset_at_of(body);
-    let (kind, message, reset_at): (&str, String, Option<i64>) = if status == 401
+    let (kind, message, reset_at, class_tag): (&str, String, Option<i64>, &str) = if status == 401
         || matches!(
             code.as_deref(),
             Some("missing-token" | "bad-token" | "account-deleted")
@@ -103,29 +117,50 @@ pub fn classify(status: u16, body: &Value) -> Value {
             "token_expired",
             format!("{base}；ADCode 登录已失效，请重新登录"),
             None,
+            "auth",
         )
     } else if status == 403 && code.as_deref() == Some("verify-account") {
         (
             "fatal",
             format!("{base}；ADCode 账号邮箱未验证：请打开邮箱里的 ADCode 验证链接（或重新登录发送验证邮件）"),
             None,
+            "fatal",
         )
     } else if status == 403 && code.as_deref() == Some("account-banned") {
-        ("fatal", format!("{base}；ADCode 账号已被封禁"), None)
+        ("fatal", format!("{base}；ADCode 账号已被封禁"), None, "fatal")
+    } else if status == 429
+        && matches!(code.as_deref(), Some("upstream-rate-limit" | "rate-limit"))
+    {
+        // 模型商临时限流 / 每分钟请求限速：不是账号额度耗尽，按 retry-after 或默认 60 秒短冷却。
+        let text = if code.as_deref() == Some("upstream-rate-limit") {
+            format!("{base}（上游模型商临时限流，非账号额度耗尽）")
+        } else {
+            format!("{base}（每分钟请求限速，稍后重试）")
+        };
+        let at = reset
+            .or_else(|| retry_after_ts(retry_after))
+            .or_else(|| Some(sdk::now().saturating_add(60_000)));
+        ("quota_limited", text, at, "rate_limit")
     } else if status == 429
         || matches!(
             code.as_deref(),
-            Some("daily-limit" | "session-limit" | "weekly-limit" | "rate-limit")
+            Some("daily-limit" | "session-limit" | "weekly-limit")
         )
     {
-        ("quota_limited", base, reset)
+        // 账号真实周期额度窗口（5 小时 / 每周 / 每日上限）：上游带 resetsAt，按 upstream 重置时间冷却。
+        ("quota_limited", base, reset, "rate_limit")
     } else if status == 402
         || matches!(
             code.as_deref(),
             Some("wallet-balance" | "credit-near-empty" | "wallet-client-update")
         )
     {
-        ("quota_limited", base, reset)
+        (
+            "quota_limited",
+            format!("{base}；美元钱包/积分余额不足"),
+            reset,
+            "balance",
+        )
     } else if lower.contains("content policy")
         || lower.contains("content filter")
         || lower.contains("content blocked")
@@ -135,42 +170,52 @@ pub fn classify(status: u16, body: &Value) -> Value {
             "content_blocked",
             format!("{base}；内容被上游策略拒绝，不是账号问题"),
             None,
+            "content",
         )
     } else {
-        ("fatal", base, None)
+        ("fatal", base, None, "fatal")
     };
     json!({
         "kind": kind,
         "status": status,
         "message": message,
         "upstream_code": code,
-        "reset_at": reset_at
+        "reset_at": reset_at,
+        "class_tag": class_tag
     })
 }
 
 pub fn http_error(status: u16, body: &Value) -> Error {
+    http_error_with_retry(status, body, None)
+}
+
+pub fn http_error_with_retry(status: u16, body: &Value, retry_after: Option<&str>) -> Error {
     let status = if (400..600).contains(&status) {
         status
     } else {
         502
     };
-    let class = classify(status, body);
+    let class = classify_with_retry(status, body, retry_after);
     let mut error = Error::http(
         status,
         class["message"].as_str().unwrap_or("ADCode 上游错误"),
     )
     .with_code("adcode_upstream")
     .with_reset(class["reset_at"].as_i64());
-    match class["kind"].as_str() {
-        Some("token_expired") => {
+    match (class["class_tag"].as_str(), class["kind"].as_str()) {
+        (_, Some("token_expired")) => {
             error.status = Some(401);
             error.code = Some("adcode_token_expired".to_string());
         }
-        Some("quota_limited") => {
-            error.status = Some(429);
-            error.code = Some("adcode_quota_limited".to_string());
+        (Some("balance"), _) => {
+            error.status = Some(402);
+            error.code = Some("adcode_balance".to_string());
         }
-        Some("content_blocked") => {
+        (Some("rate_limit"), _) => {
+            error.status = Some(429);
+            error.code = Some("adcode_rate_limited".to_string());
+        }
+        (_, Some("content_blocked")) => {
             error.code = Some("adcode_content_blocked".to_string());
         }
         _ => {}
@@ -178,10 +223,10 @@ pub fn http_error(status: u16, body: &Value) -> Error {
     error
 }
 
-pub fn from_bytes(status: u16, bytes: &[u8]) -> Error {
+pub fn from_bytes_retry(status: u16, retry_after: Option<&str>, bytes: &[u8]) -> Error {
     let body = serde_json::from_slice(bytes)
         .unwrap_or_else(|_| json!({ "message": String::from_utf8_lossy(bytes) }));
-    http_error(status, &body)
+    http_error_with_retry(status, &body, retry_after)
 }
 
 pub fn event(error: &Error) -> Value {
@@ -215,7 +260,35 @@ mod tests {
         assert_eq!(class["kind"], "quota_limited");
         assert_eq!(class["reset_at"], 1_798_391_719_304i64);
         let error = http_error(429, &body);
-        assert_eq!(error.code.as_deref(), Some("adcode_quota_limited"));
+        assert_eq!(error.status, Some(429));
+        assert_eq!(error.code.as_deref(), Some("adcode_rate_limited"));
+        assert_eq!(error.reset_at, Some(1_798_391_719_304i64));
+    }
+
+    #[test]
+    fn classifies_upstream_rate_limit_with_retry_after() {
+        let body = json!({"error": {"code": "upstream-rate-limit", "message": "This free model's provider reached a temporary rate limit.", "retryable": true}});
+        let error = http_error_with_retry(429, &body, Some("60"));
+        assert_eq!(error.status, Some(429));
+        assert_eq!(error.code.as_deref(), Some("adcode_rate_limited"));
+        assert_eq!(error.reset_at, Some(sdk::now().saturating_add(60_000)));
+        assert!(error.message.contains("非账号额度耗尽"));
+        assert!(!error.message.starts_with("上游返回"));
+
+        // 无 retry-after 时兜底 60 秒；body resetsAt 优先。
+        let fallback = http_error_with_retry(429, &body, None);
+        assert_eq!(fallback.reset_at, Some(sdk::now().saturating_add(60_000)));
+        let body_with_reset = json!({"error": {"code": "rate-limit", "message": "rpm", "resetsAt": 1798391719304i64}});
+        assert_eq!(http_error(429, &body_with_reset).reset_at, Some(1_798_391_719_304i64));
+    }
+
+    #[test]
+    fn classifies_wallet_balance_as_402_balance() {
+        let body = json!({"error": {"code": "wallet-balance", "message": "Your paid credits cannot cover this request"}});
+        let error = http_error(402, &body);
+        assert_eq!(error.status, Some(402));
+        assert_eq!(error.code.as_deref(), Some("adcode_balance"));
+        assert_eq!(classify(402, &body)["kind"], "quota_limited");
     }
 
     #[test]

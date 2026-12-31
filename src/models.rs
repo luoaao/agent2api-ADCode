@@ -70,6 +70,9 @@ pub fn to_models(payload: &Value) -> (Vec<Value>, Vec<String>) {
         {
             continue;
         }
+        if row["enabled"] == false {
+            continue;
+        }
         // 美元钱包模型：免费账号余额 0 必然 402，不上架。
         if row["billing"].as_str() == Some("wallet") {
             skipped.push(id.to_string());
